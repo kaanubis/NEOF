@@ -3,7 +3,7 @@
  */
 
 import { api } from "./api.js";
-import { store } from "./store.js";
+import { store, findModelByRef } from "./store.js";
 import { registry } from "./registry.js";
 import { registerAllModules } from "./modules/index.js";
 import { openSettingsModal } from "./modules/settings_modal.js";
@@ -50,13 +50,22 @@ function makeTimestamp() {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
+function resolveCanonicalModelTitle(models, preferredRef, fallbackRef) {
+  const fromPreferred = findModelByRef(models, preferredRef);
+  if (fromPreferred) return fromPreferred.title;
+  const fromFallback = findModelByRef(models, fallbackRef);
+  if (fromFallback) return fromFallback.title;
+  return (models[0] && models[0].title) || preferredRef || fallbackRef || "";
+}
+
 const actions = {
   async checkHealthAndInit() {
     try {
       const health = await api.getHealth();
       const wasConnected = store.state.connected;
 
-      store.patch({
+      // Never overwrite an already-selected model during periodic health polling
+      const patch = {
         connected: Boolean(health.connected),
         mock: Boolean(health.mock),
         forgeUrl: health.forge_url || store.state.forgeUrl,
@@ -64,8 +73,16 @@ const actions = {
           health.save_images_on_server != null
             ? Boolean(health.save_images_on_server)
             : store.state.saveImagesOnServer,
-        currentModel: health.current_model || store.state.currentModel,
-      });
+      };
+      if (!store.state.currentModel && health.current_model) {
+        patch.currentModel = resolveCanonicalModelTitle(
+          store.state.models,
+          health.current_model,
+          ""
+        );
+      }
+
+      store.patch(patch);
 
       if (health.connected && (!wasConnected || store.state.models.length === 0)) {
         await actions.loadCatalog();
@@ -84,7 +101,8 @@ const actions = {
         api.getLoras().catch(() => []),
       ]);
       const list = Array.isArray(models) ? models : [];
-      const current = (options && options.sd_model_checkpoint) || (list[0] && list[0].title) || "";
+      const serverModel = options && options.sd_model_checkpoint;
+      const current = resolveCanonicalModelTitle(list, store.state.currentModel, serverModel);
 
       store.patch({
         familyOrder: (familiesResp && familiesResp.order) || store.state.familyOrder,
@@ -102,7 +120,9 @@ const actions = {
     try {
       const [models, options] = await Promise.all([api.getModels(), api.getOptions()]);
       const list = Array.isArray(models) ? models : [];
-      const current = (options && options.sd_model_checkpoint) || (list[0] && list[0].title) || "";
+      const serverModel = options && options.sd_model_checkpoint;
+      // Preserve user's currently selected model if it still exists in the list
+      const current = resolveCanonicalModelTitle(list, store.state.currentModel, serverModel);
       store.patch({
         models: list,
         currentModel: current,
@@ -160,15 +180,65 @@ const actions = {
         `CFG ${patch.cfg_scale}`,
       ];
       if (patch.sampler_name) parts.push(patch.sampler_name);
-      toast(`Применены параметры (${modelObj.family_label}): ${parts.join(", ")}`, "ok");
+      toast(`Применены все параметры (${modelObj.family_label}): ${parts.join(", ")}`, "ok");
+    }
+  },
+
+  applySingleRecommendation(field, modelObj) {
+    if (!modelObj || !modelObj.recommended) return;
+    const rec = modelObj.recommended;
+    switch (field) {
+      case "size":
+        if (rec.width && rec.height) {
+          store.setParams({ width: rec.width, height: rec.height });
+          toast(`Размер: ${rec.width}×${rec.height}`, "ok");
+        }
+        break;
+      case "steps":
+        if (rec.steps != null) {
+          store.setParam("steps", rec.steps);
+          toast(`Шаги: ${rec.steps}`, "ok");
+        }
+        break;
+      case "cfg":
+        if (rec.cfg_scale != null) {
+          store.setParam("cfg_scale", rec.cfg_scale);
+          toast(`CFG Scale: ${rec.cfg_scale}`, "ok");
+        }
+        break;
+      case "distilled_cfg":
+        if (rec.distilled_cfg_scale != null) {
+          store.setParam("distilled_cfg_scale", rec.distilled_cfg_scale);
+          toast(`Distilled CFG: ${rec.distilled_cfg_scale}`, "ok");
+        }
+        break;
+      case "sampler":
+        if (rec.sampler_name) {
+          store.setParams({
+            sampler_name: rec.sampler_name,
+            scheduler: rec.scheduler || null,
+          });
+          const label = rec.scheduler ? `${rec.sampler_name} / ${rec.scheduler}` : rec.sampler_name;
+          toast(`Сэмплер: ${label}`, "ok");
+        }
+        break;
+      case "clip_skip":
+        if (rec.clip_skip != null) {
+          store.setParam("clip_skip", rec.clip_skip);
+          toast(`CLIP Skip: ${rec.clip_skip}`, "ok");
+        }
+        break;
+      default:
+        break;
     }
   },
 
   async selectModel(checkpointTitle) {
     const prev = store.state.currentModel;
-    store.patch({ isLoadingModel: true, currentModel: checkpointTitle });
+    const canonical = resolveCanonicalModelTitle(store.state.models, checkpointTitle, prev);
+    store.patch({ isLoadingModel: true, currentModel: canonical });
     try {
-      await api.setOptions({ sd_model_checkpoint: checkpointTitle });
+      await api.setOptions({ sd_model_checkpoint: canonical });
       const selectedObj = store.getCurrentModelObj();
 
       // Automatically prune incompatible active LoRAs so Forge Neo never breaks on wrong-arch LoRAs
@@ -188,7 +258,7 @@ const actions = {
         actions.applyModelRecommendations(selectedObj, { silent: false });
       } else {
         const famLabel = selectedObj ? ` (${selectedObj.family_label})` : "";
-        toast(`Модель загружена${famLabel}`, "ok");
+        toast(`Модель выбрана${famLabel}`, "ok");
       }
     } catch (err) {
       store.patch({ currentModel: prev });

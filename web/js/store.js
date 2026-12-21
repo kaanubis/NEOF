@@ -23,9 +23,46 @@ const DEFAULT_PERSISTED = {
   // Active LoRAs: [{ name, alias, family, weight }]
   active_loras: [],
 
-  // User preference: auto-apply recommended parameters on model change
+  // UI preferences
   auto_apply_recommended: false,
+  intel_collapsed: false,
 };
+
+export function normalizeModelRef(ref) {
+  if (!ref) return "";
+  return String(ref)
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\s*\[[^\]]+\]\s*$/, "")
+    .toLowerCase();
+}
+
+export function isSameModel(modelObj, refStr) {
+  if (!modelObj || !refStr) return false;
+  if (modelObj.title === refStr || modelObj.model_name === refStr) return true;
+  const target = normalizeModelRef(refStr);
+  if (!target) return false;
+  const titleNorm = normalizeModelRef(modelObj.title);
+  const nameNorm = normalizeModelRef(modelObj.model_name);
+  const fileNorm = normalizeModelRef(modelObj.filename);
+  const baseName = fileNorm ? fileNorm.split("/").pop() : "";
+  const targetBase = target.split("/").pop();
+  return (
+    titleNorm === target ||
+    nameNorm === target ||
+    (baseName && baseName === targetBase) ||
+    titleNorm.split("/").pop() === targetBase
+  );
+}
+
+export function findModelByRef(models, refStr) {
+  if (!Array.isArray(models) || models.length === 0 || !refStr) return null;
+  return (
+    models.find((m) => m.title === refStr) ||
+    models.find((m) => isSameModel(m, refStr)) ||
+    null
+  );
+}
 
 function loadPersisted() {
   try {
@@ -92,12 +129,9 @@ export class Store {
 
   getCurrentModelObj() {
     const cur = this._state.currentModel;
-    if (!cur) return this._state.models[0] || null;
-    return (
-      this._state.models.find((m) => m.title === cur || m.model_name === cur) ||
-      this._state.models[0] ||
-      null
-    );
+    const found = findModelByRef(this._state.models, cur);
+    if (found) return found;
+    return this._state.models[0] || null;
   }
 
   getParam(key, fallback = undefined) {

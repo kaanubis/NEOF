@@ -1105,10 +1105,15 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 11px;
+  padding: 9px 11px;
   border-radius: var(--radius-md);
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
+}
+
+.intel-card.is-collapsed {
+  gap: 0;
+  padding: 7px 11px;
 }
 
 .intel-head {
@@ -1118,12 +1123,43 @@ textarea {
   gap: 6px;
 }
 
-.intel-badges {
+.intel-toggle-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
+  flex: 1;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.intel-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 150ms ease, color 140ms ease;
+}
+
+.intel-toggle-btn:hover .intel-chevron {
+  color: var(--text-primary);
+}
+
+.intel-card.is-collapsed .intel-chevron {
+  transform: rotate(-90deg);
+}
+
+.intel-mismatch-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
 }
 
 .intel-source {
@@ -1138,19 +1174,41 @@ textarea {
   flex-shrink: 0;
 }
 
+.intel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .intel-specs {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
 }
 
-.spec-pill {
+.spec-pill-btn {
+  appearance: none;
+  font-family: var(--font-mono);
   font-size: 11px;
-  padding: 2px 6px;
+  padding: 3px 7px;
   border-radius: 4px;
   background: var(--bg-surface);
   color: var(--text-secondary);
   border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.spec-pill-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.spec-pill-btn.is-applied {
+  background: rgba(63, 185, 122, 0.12);
+  color: #7ee0ad;
+  border-color: rgba(63, 185, 122, 0.3);
 }
 
 .intel-warning {

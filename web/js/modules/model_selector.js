@@ -1,11 +1,14 @@
 /**
- * Module: Smart Model / Checkpoint Selector
+ * Module: Smart Model / Checkpoint Selector (always first, stays selected)
  * - Auto-classifies checkpoints into families (SD 1.5, SDXL, Pony, Illustrious, Flux, Z-Image)
- * - Filters models by family pills
- * - Displays optimal & author-recommended parameters, mismatch warnings, trigger/quality chips
- * - One-click apply + optional auto-apply on model switch + Civitai hash lookup + manual override
+ * - Preserves selected model regardless of parameter edits or family filter clicks
+ * - Collapsible recommendations panel with:
+ *   - One-click "Применить все" button
+ *   - Individual clickable parameter pills (apply each parameter separately, highlights when applied)
+ *   - Live mismatch warnings, trigger/quality chips, Civitai hash lookup, and manual override
  */
 
+import { isSameModel } from "../store.js";
 import { openModelOverrideModal } from "./model_override_modal.js";
 
 const SOURCE_LABELS = {
@@ -69,31 +72,38 @@ export const modelSelectorModule = {
 
       <div class="intel-card" id="model-intel-card" hidden>
         <div class="intel-head">
-          <div class="intel-badges">
+          <button type="button" class="intel-toggle-btn" id="btn-toggle-intel" aria-expanded="true" title="Свернуть или развернуть панель рекомендаций">
+            <svg class="intel-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
             <span class="family-badge" id="intel-family-badge"></span>
             <span class="variant-badge" id="intel-variant-badge" hidden></span>
+            <span class="intel-mismatch-dot" id="intel-mismatch-dot" hidden title="Текущие параметры отличаются от оптимальных"></span>
             <span class="intel-source" id="intel-source-label"></span>
-          </div>
+          </button>
+
           <div class="intel-head-actions">
             <button type="button" class="text-btn" id="btn-fetch-civitai" title="Загрузить рекомендации автора с Civitai по хешу модели">Civitai</button>
             <button type="button" class="text-btn" id="btn-edit-model" title="Изменить семейство или параметры модели">Изм.</button>
           </div>
         </div>
 
-        <div class="intel-specs mono" id="intel-specs"></div>
+        <div class="intel-body" id="intel-body">
+          <div class="intel-specs mono" id="intel-specs"></div>
 
-        <div class="intel-warning" id="intel-warning" hidden></div>
+          <div class="intel-warning" id="intel-warning" hidden></div>
 
-        <p class="intel-notes" id="intel-notes" hidden></p>
+          <p class="intel-notes" id="intel-notes" hidden></p>
 
-        <div class="intel-tags" id="intel-tags" hidden></div>
+          <div class="intel-tags" id="intel-tags" hidden></div>
 
-        <div class="intel-footer">
-          <button type="button" class="btn-secondary btn-compact" id="btn-apply-rec">Применить параметры</button>
-          <label class="inline-toggle" title="Автоматически применять оптимальные параметры при переключении модели">
-            <input type="checkbox" id="chk-auto-apply" />
-            <span>Авто</span>
-          </label>
+          <div class="intel-footer">
+            <button type="button" class="btn-secondary btn-compact" id="btn-apply-rec">Применить все</button>
+            <label class="inline-toggle" title="Автоматически применять оптимальные параметры при переключении модели">
+              <input type="checkbox" id="chk-auto-apply" />
+              <span>Авто</span>
+            </label>
+          </div>
         </div>
       </div>
     `;
@@ -106,8 +116,11 @@ export const modelSelectorModule = {
     const hintEl = section.querySelector("#model-status-hint");
 
     const intelCard = section.querySelector("#model-intel-card");
+    const toggleIntelBtn = section.querySelector("#btn-toggle-intel");
+    const intelBodyEl = section.querySelector("#intel-body");
     const familyBadge = section.querySelector("#intel-family-badge");
     const variantBadge = section.querySelector("#intel-variant-badge");
+    const mismatchDot = section.querySelector("#intel-mismatch-dot");
     const sourceLabel = section.querySelector("#intel-source-label");
     const fetchCivBtn = section.querySelector("#btn-fetch-civitai");
     const editModelBtn = section.querySelector("#btn-edit-model");
@@ -120,7 +133,8 @@ export const modelSelectorModule = {
 
     let lastSelectKey = "";
     let lastFilterKey = "";
-    let lastIntelKey = "";
+    let lastIntelStaticKey = "";
+    let lastSpecsKey = "";
 
     selectEl.addEventListener("change", async () => {
       const targetModel = selectEl.value;
@@ -130,6 +144,11 @@ export const modelSelectorModule = {
 
     refreshBtn.addEventListener("click", async () => {
       await ctx.actions.refreshModels();
+    });
+
+    toggleIntelBtn.addEventListener("click", () => {
+      const next = !Boolean(ctx.store.getParam("intel_collapsed", false));
+      ctx.store.setParam("intel_collapsed", next);
     });
 
     applyBtn.addEventListener("click", () => {
@@ -198,12 +217,98 @@ export const modelSelectorModule = {
       }
     }
 
+    function renderSpecButtons(state, curModel) {
+      const rec = curModel.recommended || {};
+      const p = state.params || {};
+
+      const items = [];
+      if (rec.width && rec.height) {
+        items.push({
+          field: "size",
+          label: `${rec.width}×${rec.height}`,
+          applied: Number(p.width) === Number(rec.width) && Number(p.height) === Number(rec.height),
+          tip: `Применить размер ${rec.width}×${rec.height}`,
+        });
+      }
+      if (rec.steps != null) {
+        items.push({
+          field: "steps",
+          label: `Steps ${rec.steps}`,
+          applied: Number(p.steps) === Number(rec.steps),
+          tip: `Применить шаги: ${rec.steps}`,
+        });
+      }
+      if (rec.cfg_scale != null) {
+        items.push({
+          field: "cfg",
+          label: `CFG ${rec.cfg_scale}`,
+          applied: Math.abs(Number(p.cfg_scale) - Number(rec.cfg_scale)) < 0.01,
+          tip: `Применить CFG Scale: ${rec.cfg_scale}`,
+        });
+      }
+      if (rec.distilled_cfg_scale != null) {
+        items.push({
+          field: "distilled_cfg",
+          label: `Distilled ${rec.distilled_cfg_scale}`,
+          applied:
+            p.distilled_cfg_scale != null &&
+            Math.abs(Number(p.distilled_cfg_scale) - Number(rec.distilled_cfg_scale)) < 0.01,
+          tip: `Применить Distilled CFG: ${rec.distilled_cfg_scale}`,
+        });
+      }
+      if (rec.sampler_name) {
+        const label = rec.scheduler ? `${rec.sampler_name} / ${rec.scheduler}` : rec.sampler_name;
+        const applied =
+          p.sampler_name === rec.sampler_name &&
+          (!rec.scheduler || p.scheduler === rec.scheduler);
+        items.push({
+          field: "sampler",
+          label,
+          applied,
+          tip: `Применить сэмплер: ${label}`,
+        });
+      }
+      if (rec.clip_skip && rec.clip_skip > 1) {
+        items.push({
+          field: "clip_skip",
+          label: `CLIP ${rec.clip_skip}`,
+          applied: Number(p.clip_skip) === Number(rec.clip_skip),
+          tip: `Применить CLIP Skip: ${rec.clip_skip}`,
+        });
+      }
+
+      const key = `${curModel.title}|${items.map((i) => `${i.field}:${i.label}:${i.applied}`).join("|")}`;
+      if (key === lastSpecsKey) return;
+      lastSpecsKey = key;
+
+      specsEl.textContent = "";
+      for (const item of items) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `spec-pill-btn ${item.applied ? "is-applied" : ""}`;
+        btn.dataset.specField = item.field;
+        btn.title = item.applied ? `${item.label} (применено)` : item.tip;
+        btn.textContent = item.applied ? `✓ ${item.label}` : item.label;
+        btn.addEventListener("click", () => {
+          const freshModel = ctx.store.getCurrentModelObj();
+          if (freshModel) ctx.actions.applySingleRecommendation(item.field, freshModel);
+        });
+        specsEl.appendChild(btn);
+      }
+    }
+
     function renderIntelCard(state, curModel) {
       if (!curModel || !state.connected) {
         intelCard.hidden = true;
         return;
       }
       intelCard.hidden = false;
+
+      const collapsed = Boolean(state.params.intel_collapsed);
+      intelCard.classList.toggle("is-collapsed", collapsed);
+      intelBodyEl.hidden = collapsed;
+      toggleIntelBtn.setAttribute("aria-expanded", String(!collapsed));
+
       autoApplyChk.checked = Boolean(state.params.auto_apply_recommended);
       fetchCivBtn.disabled = state.isFetchingCivitai || state.isGenerating;
       fetchCivBtn.textContent = state.isFetchingCivitai ? "…" : "Civitai";
@@ -212,7 +317,10 @@ export const modelSelectorModule = {
       const author = curModel.author || {};
       const fam = curModel.family || "unknown";
 
-      // Check parameter mismatch dynamically on every state update
+      // Interactive per-parameter pills (updates whenever params change)
+      renderSpecButtons(state, curModel);
+
+      // Parameter mismatch check
       const fmtRange = (r) => (r[0] === r[1] ? `${r[0]}` : `${r[0]}–${r[1]}`);
       const warnings = [];
       if (Array.isArray(rec.cfg_range) && rec.cfg_range.length === 2) {
@@ -227,10 +335,15 @@ export const modelSelectorModule = {
           warnings.push(`Шаги ${curSteps} вне оптимума (${fmtRange(rec.steps_range)})`);
         }
       }
-      if (rec.uses_negative_prompt === false && (state.params.negative_prompt || "").trim().length > 0 && Number(state.params.cfg_scale) <= 1.2) {
+      if (
+        rec.uses_negative_prompt === false &&
+        (state.params.negative_prompt || "").trim().length > 0 &&
+        Number(state.params.cfg_scale) <= 1.2
+      ) {
         warnings.push("При CFG 1 негативный промт игнорируется");
       }
 
+      mismatchDot.hidden = !(collapsed && warnings.length > 0);
       if (warnings.length > 0) {
         warningEl.hidden = false;
         warningEl.textContent = warnings.join(" · ");
@@ -238,17 +351,16 @@ export const modelSelectorModule = {
         warningEl.hidden = true;
       }
 
-      const intelKey = JSON.stringify({
+      const staticKey = JSON.stringify({
         title: curModel.title,
         fam,
         variant: curModel.variant,
-        rec,
         author,
-        activeSampler: state.params.sampler_name,
-        activeSched: state.params.scheduler,
+        prompt_hint: rec.prompt_hint,
+        negative_hint: rec.negative_hint,
       });
-      if (intelKey === lastIntelKey) return;
-      lastIntelKey = intelKey;
+      if (staticKey === lastIntelStaticKey) return;
+      lastIntelStaticKey = staticKey;
 
       familyBadge.textContent = curModel.family_label || FAMILY_LABELS[fam] || fam;
       familyBadge.dataset.family = fam;
@@ -261,25 +373,6 @@ export const modelSelectorModule = {
       }
 
       sourceLabel.textContent = SOURCE_LABELS[author.source] || "Профиль семейства";
-
-      // Specs pills
-      specsEl.textContent = "";
-      const specs = [];
-      if (rec.width && rec.height) specs.push(`${rec.width}×${rec.height}`);
-      if (rec.steps) specs.push(`Steps ${rec.steps}`);
-      if (rec.cfg_scale != null) specs.push(`CFG ${rec.cfg_scale}`);
-      if (rec.distilled_cfg_scale != null) specs.push(`Distilled ${rec.distilled_cfg_scale}`);
-      if (rec.sampler_name) {
-        specs.push(rec.scheduler ? `${rec.sampler_name} / ${rec.scheduler}` : rec.sampler_name);
-      }
-      if (rec.clip_skip && rec.clip_skip > 1) specs.push(`CLIP ${rec.clip_skip}`);
-
-      for (const txt of specs) {
-        const sp = document.createElement("span");
-        sp.className = "spec-pill";
-        sp.textContent = txt;
-        specsEl.appendChild(sp);
-      }
 
       const isTagPromptHint =
         Boolean(rec.prompt_hint) &&
@@ -337,20 +430,31 @@ export const modelSelectorModule = {
       }
     }
 
+    function makeOption(m, isSelected) {
+      const opt = document.createElement("option");
+      opt.value = m.title;
+      const famShort = m.family_short || FAMILY_LABELS[m.family] || "";
+      opt.textContent = famShort ? `[${famShort}] ${m.model_name || m.title}` : m.model_name || m.title;
+      opt.title = m.title;
+      if (isSelected) opt.selected = true;
+      return opt;
+    }
+
     function update(state) {
       renderFamilyFilters(state);
 
       const allModels = state.models || [];
+      const curModel = ctx.store.getCurrentModelObj();
       const filter = state.modelFamilyFilter || "all";
       const visibleModels =
         filter === "all"
           ? allModels
           : allModels.filter((m) => (m.family || "unknown") === filter);
 
-      const current = state.currentModel || "";
+      const currentTitle = (curModel && curModel.title) || state.currentModel || "";
       const selectKey = `${state.connected}|${filter}|${visibleModels
         .map((m) => `${m.title}:${m.family}`)
-        .join("\n")}|${current}`;
+        .join("\n")}|${currentTitle}`;
 
       if (selectKey !== lastSelectKey) {
         lastSelectKey = selectKey;
@@ -361,40 +465,42 @@ export const modelSelectorModule = {
           opt.value = "";
           opt.textContent = "Forge Neo недоступен";
           selectEl.appendChild(opt);
-        } else if (visibleModels.length === 0) {
+        } else if (visibleModels.length === 0 && !curModel) {
           const opt = document.createElement("option");
           opt.value = "";
           opt.textContent = "Нет моделей в выбранном семействе";
           selectEl.appendChild(opt);
         } else {
-          // If current model is outside current filter, show an informative placeholder option
-          const currentInVisible = visibleModels.some(
-            (m) => m.title === current || m.model_name === current
-          );
-          if (!currentInVisible && current) {
-            const ph = document.createElement("option");
-            ph.value = "";
-            ph.textContent = `— Выберите ${FAMILY_LABELS[filter] || filter} модель —`;
-            ph.selected = true;
-            selectEl.appendChild(ph);
+          // Always keep the currently selected model present and selected even when browsing another family filter
+          const currentInVisible = curModel && visibleModels.some((m) => isSameModel(m, curModel.title));
+          if (curModel && !currentInVisible) {
+            const activeGroup = document.createElement("optgroup");
+            activeGroup.label = "Выбрана сейчас";
+            activeGroup.appendChild(makeOption(curModel, true));
+            selectEl.appendChild(activeGroup);
+
+            if (visibleModels.length > 0) {
+              const famGroup = document.createElement("optgroup");
+              famGroup.label = FAMILY_LABELS[filter] || filter;
+              for (const m of visibleModels) {
+                famGroup.appendChild(makeOption(m, false));
+              }
+              selectEl.appendChild(famGroup);
+            }
+          } else {
+            for (const m of visibleModels) {
+              selectEl.appendChild(makeOption(m, Boolean(curModel && isSameModel(m, curModel.title))));
+            }
           }
 
-          for (const m of visibleModels) {
-            const opt = document.createElement("option");
-            opt.value = m.title;
-            const famShort = m.family_short || FAMILY_LABELS[m.family] || "";
-            opt.textContent = famShort ? `[${famShort}] ${m.model_name || m.title}` : m.model_name || m.title;
-            opt.title = m.title;
-            if (m.title === current || m.model_name === current) {
-              opt.selected = true;
-            }
-            selectEl.appendChild(opt);
+          if (currentTitle) {
+            selectEl.value = currentTitle;
           }
         }
       }
 
       const busy = state.isLoadingModel || state.isGenerating || !state.connected;
-      selectEl.disabled = busy || visibleModels.length === 0;
+      selectEl.disabled = busy || allModels.length === 0;
       refreshBtn.disabled = state.isRefreshingModels || state.isGenerating || !state.connected;
 
       const svg = refreshBtn.querySelector("svg");
@@ -411,7 +517,6 @@ export const modelSelectorModule = {
         hintEl.textContent = "";
       }
 
-      const curModel = ctx.store.getCurrentModelObj();
       renderIntelCard(state, curModel);
     }
 
